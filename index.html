@@ -1,0 +1,799 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>黑像素传奇</title>
+<style>
+  html, body {
+    margin: 0; padding: 0;
+    width: 100%; height: 100%;
+    background: #000;
+    overflow: hidden;
+  }
+  body {
+    font-family: "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", Arial, sans-serif;
+    -webkit-user-select: none; user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  #world {
+    position: absolute;
+    top: 0; left: 0;
+    transform-origin: 0 0;
+    will-change: transform;
+  }
+
+  .lyric {
+    position: absolute;
+    white-space: nowrap;
+    font-size: 64px;
+    font-weight: 600;
+    line-height: 1.4;
+    color: #ffffff;
+    text-align: center;
+    text-shadow:
+      0 0 8px  rgba(255,255,255,0.95),
+      0 0 22px rgba(255,255,255,0.65),
+      0 0 50px rgba(255,255,255,0.35);
+    opacity: 0.2;
+    transition: opacity 1.1s ease;
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+    will-change: opacity;
+  }
+  .lyric.active {
+    opacity: 1;
+  }
+
+  #flicker {
+    position: fixed;
+    top: 0; left: 0; right: 0; bottom: 0;
+    inset: 0;
+    background: #000;
+    opacity: 0;
+    pointer-events: none;
+    z-index: 10;
+    will-change: opacity;
+  }
+
+  #overlay {
+    position: fixed;
+    top: 0; left: 0; right: 0; bottom: 0;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 20;
+  }
+  #overlay.hidden { display: none; }
+
+  #playBtn {
+    background: transparent;
+    border: none;
+    outline: none;
+    cursor: pointer;
+    color: #ffffff;
+    font-family: inherit;
+    font-size: 17px;
+    font-weight: 500;
+    letter-spacing: 0.38em;
+    text-indent: 0.38em;
+    padding: 18px 26px;
+    opacity: 0.85;
+    text-shadow:
+      0 0 10px rgba(255,255,255,0.55),
+      0 0 26px rgba(255,255,255,0.30);
+    transition: opacity 0.35s ease, text-shadow 0.35s ease, transform 0.35s ease;
+  }
+  #playBtn:hover {
+    opacity: 1;
+    transform: scale(1.06);
+    text-shadow:
+      0 0 14px rgba(255,255,255,0.95),
+      0 0 40px rgba(255,255,255,0.60);
+  }
+  #playBtn:active { transform: scale(0.96); }
+</style>
+</head>
+<body>
+
+  <div id="world"></div>
+  <div id="flicker"></div>
+
+  <div id="overlay">
+    <button id="playBtn">Play</button>
+  </div>
+
+  <audio id="audio" preload="auto"></audio>
+
+<script>
+(function () {
+  'use strict';
+
+  var world     = document.getElementById('world');
+  var flickerEl = document.getElementById('flicker');
+  var overlay   = document.getElementById('overlay');
+  var playBtn   = document.getElementById('playBtn');
+  var audio     = document.getElementById('audio');
+
+  var W = window.innerWidth;
+  var H = window.innerHeight;
+
+  var playlist = [];
+  var songs    = [];
+  var allLines = [];
+  var currentSongIdx = -1;
+  var currentLines   = [];
+  var activeLine     = null;
+  var ended          = false;
+
+  /* 摄像机 */
+  var camX = 0, camY = 0, camScale = 1;
+  var tgtX = 0, tgtY = 0, tgtScale = 1;
+
+  /* 全景参数 */
+  var fitCenterX = 0, fitCenterY = 0, fitScale = 1;
+  var boundMinX = 0, boundMaxX = 0, boundMinY = 0, boundMaxY = 0;
+
+  /* 闪烁 & 摇晃 */
+  var flCur = 0, flTgt = 0, lastFl = 0;
+  var shakeTime = 0;
+
+  /* =========================================================
+     内嵌歌词兜底（第一首 + 第二首）
+     ========================================================= */
+  var FALLBACK_LYRICS = {
+    1: [
+      "[00:12.060]我打开游戏，准备开服圈钱",
+      "[00:15.330]每次更新，玩家们都排队来填",
+      "[00:18.420]VIP一千，掏空你的小钱包",
+      "[00:21.450]游戏里的快乐，换成现实中的钞票",
+      "[00:24.240]我说，圈钱！圈钱！圈到爆",
+      "[00:27.330]修不好疾跑，依然把钱赚到",
+      "[00:30.360]封禁机器码，打击外挂黑客",
+      "[00:33.390]四重反作弊，我们做到完美结合",
+      "[00:36.780]■■岛上，金钱规则至上",
+      "[00:39.870]不怕被骂，我们继续往前闯",
+      "[00:42.600]秀智商下限，搞诈骗的艺术",
+      "[00:45.840]圈光你们的小可爱，这才是我们的魔术",
+      "[00:49.380]Ready to roll, making cash with every new plan",
+      "[00:52.260]Every update, players rush to fill the demand",
+      "[00:55.470]A thousand for VIP, draining your wallets low",
+      "[00:58.320]In-game joy, turned to real-life cash flow",
+      "[01:01.380]Cash grab! Cash grab! We're cashing out loud",
+      "[01:04.650]Can't fix the sprint, but we're still making crowds",
+      "[01:08.940]Banning HWID, smashing those hackers",
+      "[01:10.590]Four layers of anti-cheat, we've become the masters",
+      "[01:13.740]On the island of riches, money rules the game",
+      "[01:16.740]Fearless of critique, we keep pushing our name",
+      "[01:19.980]Showing low IQ, mastering the art of scams",
+      "[01:22.890]Draining the cute players, that's our magic jam",
+      "[01:25.920]Cash grab! Cash grab! We're cashing out loud",
+      "[01:29.130]Can't fix the sprint, but we're still making crowds",
+      "[01:32.220]Banning HWID, smashing those hackers",
+      "[01:35.160]Four layers of anti-cheat, we've become the masters",
+      "[01:38.490]Cash grab! Cash grab! We're cashing out loud",
+      "[01:41.430]Can't fix the sprint, but we're still making crowds",
+      "[01:44.670]Banning HWID, smashing those hackers",
+      "[01:47.370]Four layers of anti-cheat, we've become the masters",
+      "[01:52.500]We've become the MASTERS",
+      "[01:56.370]On the island of riches, money rules the game",
+      "[01:59.640]Fearless of critique, we keep pushing our name",
+      "[02:02.220]Showing low IQ, mastering the art of scams",
+      "[02:05.730]Draining the cute players, that's our magic jam",
+      "[02:08.820]Cash grab! Cash grab! We're cashing out loud",
+      "[02:12.090]Can't fix the sprint, but we're still making crowds",
+      "[02:16.500]Banning HWID, smashing those hackers",
+      "[02:18.030]Four layers of anti-cheat, we've become the masters",
+      "[02:23.100]Yeah",
+      "[02:24.630]We've become the masters",
+      "[02:26.940]Yeah",
+      "[02:29.280]We've become the MASTERS",
+      "[02:32.520]Four layers of anti-cheat",
+      "[02:37.830]Four layers of anti-cheat",
+      "[02:39.990]Yeah",
+      "[02:40.740]We've become the masters",
+      "[02:42.300]Yeah, Yeah, Yeah",
+      "[02:50.010]We've become the MASTERS",
+      "[02:52.200]Yeah",
+      "[02:53.040]We've become the masters",
+      "[02:55.320]Yeah",
+      "[02:56.190]We've become the MASTERS"
+    ].join("\n"),
+
+    2: [
+      "[00:06.070]玉堂金马贪欢",
+      "[00:07.897]黑像素里赚金山",
+      "[00:09.380]VIP高达一千元",
+      "[00:11.037]妖猫的笑容藏不住",
+      "[00:12.749]疾跑不会修",
+      "[00:13.910]依旧大赚特赚",
+      "[00:15.503]宝马梦想",
+      "[00:16.309]玩家怒骂",
+      "[00:17.135]外挂横行",
+      "[00:18.028]我们装作不知",
+      "[00:19.503]私人击退",
+      "[00:20.537]玩家怨声不绝",
+      "[00:22.087]抱怨再多",
+      "[00:23.080]全被利益挡住",
+      "[00:24.303]复制他人",
+      "[00:25.169]我们不怕被说",
+      "[00:26.391]外挂横行",
+      "[00:27.485]我们闭上双眼",
+      "[00:29.203]服主妖猫",
+      "[00:30.415]心里只想宝马",
+      "[00:32.957]On Heypixel cash rolls in fast",
+      "[00:36.092]VIPs pay, and the joy won’t last",
+      "[00:39.872]Sprint is broken, but who’s keeping score?",
+      "[00:43.182]The money’s flowing and we want more",
+      "[00:46.450]BMWs, they fuel our dream",
+      "[00:48.840]Players shout, but it’s all just steam",
+      "[00:50.465]Cheaters rule, but we look away",
+      "[00:52.032]Knockback fails, but we still get paid",
+      "[00:53.935]Copy, steal, that’s how we play",
+      "[00:55.570]Trends are gold, we seize the day",
+      "[00:57.320]Shadow’s in charge, profits sway",
+      "[00:58.980]In this world, cash leads the way",
+      "[01:00.697]Anti-cheat? Just smoke and mirrors",
+      "[01:02.551]Complaints? They fall on deaf ears",
+      "[01:04.285]Heypixel’s law is cash, that’s clear",
+      "[01:05.749]Our server reigns, and we all cheer",
+      "[01:08.662]Our Heypixel, the funniest server of the year",
+      "[01:40.699]Ohh...",
+      "[01:41.649]On Heypixel cash rolls in fast",
+      "[01:44.184]VIPs pay, and the joy won’t last",
+      "[01:47.554]Sprint is broken, but who’s keeping score?",
+      "[01:50.819]The money’s flowing and we want more",
+      "[01:54.324]BMWs,they fuel our dream",
+      "[01:56.462]Players shout, but it’s all just steam",
+      "[01:58.172]Cheaters rule, but we look away",
+      "[01:59.821]Knockback fails, but we still get paid",
+      "[02:01.525]Copy, steal, that’s how we play",
+      "[02:03.174]Trends are gold, we seize the day",
+      "[02:04.850]Shadow’s in charge, profits sway",
+      "[02:06.524]In this world, cash leads the way",
+      "[02:08.269]Anti-cheat? Just smoke and mirrors",
+      "[02:10.156]Complaints? They fall on deaf ears",
+      "[02:12.039]Heypixel’s law is cash, that’s clear",
+      "[02:13.993]Our server reigns, and we all cheer",
+      "[02:16.216]Our Heypixel, the funniest server of the year"
+    ].join("\n"),
+    
+    3: [
+      "[00:01.850]珍九鼎 食万金 钞票如雨落满城",
+	  "[00:04.590]服启之日 宝马钥藏我怀",
+	  "[00:06.840]九鼎摆桌前 万金不过夜",
+	  "[00:10.020]启服自盈 金钱如雪降",
+	  "[00:12.870]■■岛起 快速宏亡 跪地哀嚎",
+	  "[00:16.020]疾跑修不得 众人皆困牢",
+	  "[00:18.930]外挂恣横行 若诉罪难逃",
+	  "[00:21.900]不报即安然 反显我英豪",
+	  "[00:24.900]若敢私议吾 禁言封汝号",
+	  "[00:27.810]误封无怜悯 申诉何其嘈？",
+	  "[00:30.750]氪金可言事 若无休想聊",
+	  "[00:33.720]宝马盈钱道 财帛滚滚抛",
+	  "[00:36.300]千金入我囊 万户任我敲",
+	  "[00:39.210]插件缝百家 改名自研造",
+	  "[00:42.540]窃取外模组 代码未通透",
+	  "[00:45.660]不察旗帜恶 社稷震八方",
+	  "[00:48.630]■■雷霆怒 ■■岛欲亡",
+	  "[00:51.180]贪婪终自毁 覆巢鸟皆伤",
+	  "[00:54.150]贼舟覆 群鼠逃 ■■岛一梦 终成虚嚣",
+	  "[01:03.390]疾跑修不得 众人皆困牢 ",
+	  "[01:06.360]外挂恣横行 若诉罪难逃 ",
+	  "[01:09.300]不报即安然 反显我英豪 ",
+	  "[01:12.240]若敢私议吾 禁言封汝号 ",
+	  "[01:15.240]误封无怜悯 申诉何其嘈？",
+	  "[01:18.150]氪金可言事 若无休想聊",
+	  "[01:21.120]宝马盈钱道 财帛滚滚抛",
+	  "[01:23.700]千金入我囊 万户任我敲",
+	  "[01:26.610]插件缝百家 改名自研造",
+	  "[01:29.580]窃取外模组 代码未通透",
+	  "[01:32.700]不察旗帜恶 社稷震八方",
+	  "[01:35.610]■■雷霆怒 ■■岛欲亡",
+	  "[01:38.610]贪婪终自毁 覆巢鸟皆伤",
+	  "[01:41.550]贼舟覆 群鼠逃 ■■岛一梦 终成虚嚣"
+    ].join("\n"),
+    
+    4: [
+      "[00:11.640]珍九鼎食万钱",
+	  "[00:13.380]我要开服圈钱",
+	  "[00:14.910]开个■■岛圈钱",
+	  "[00:16.410]把我钱包充填",
+	  "[00:18.000]我要秀智商下限",
+	  "[00:19.530]我还要搞诈骗",
+	  "[00:21.030]圈光你们这群小可爱",
+	  "[00:24.120]我们修不好疾跑",
+	  "[00:25.650]我们圈钱圈到爆",
+	  "[00:27.180]我们要打击黑客",
+	  "[00:28.770]不然圈钱没着落",
+	  "[00:30.270]我们封禁机器码",
+	  "[00:31.740]爱死黑客的麻麻",
+	  "[00:33.330]我们缝合反作弊",
+	  "[00:34.890]四个反作弊才接地气",
+	  "[00:36.540]对着外挂释放洪荒之力",
+	  "[00:39.480]我们追着风格打",
+	  "[00:41.070]因为要圈钱开宝马",
+	  "[00:42.570]我们相信■■摁死所有外挂",
+	  "[00:45.690]Crush the cheats, let's make it right",
+	  "[00:47.310]Earning cash to shine so bright",
+	  "[00:48.780]With hard work, we'll seize the day",
+	  "[00:50.250]Drive a Beemer, pave our way",
+	  "[00:51.690]圈钱卖VIP只要壹仟元",
+	  "[00:53.700]圈死你们这帮小可爱",
+	  "[00:54.810]这就是■■岛，你能怎么搞",
+	  "[00:57.150]敢写外挂就给你们全部抓起来",
+	  "[01:01.170]Even can't fix the sprint, our game's got flaws",
+	  "[01:04.230]Hacking never stop, breaking all the laws",
+	  "[01:07.320]Gotta hit the hackers, strike'em with a blow",
+	  "[01:10.440]Without that money's stuck, nowhere to go",
+	  "[01:13.320]We're banning HWID yeah, we play it rough",
+	  "[01:16.500]Killing cheat vibe, think we've done enough",
+	  "[01:19.590]Has 4 anti-cheats make it real tight",
+	  "[01:22.590]Four layers deep, now it feels just right"
+    ].join("\n")
+  };
+
+  /* =========================================================
+     LRC 解析
+     ========================================================= */
+  var STAMP_RE = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
+
+  function parseLRC(text) {
+    var std = [];
+    var json = [];
+    if (!text) return [];
+
+    var rows = text.split(/\r?\n/);
+    for (var r = 0; r < rows.length; r++) {
+      var raw = rows[r];
+      if (!raw) continue;
+      var trimmed = raw.replace(/^\uFEFF/, '').trim();
+      if (!trimmed) continue;
+
+      if (trimmed.charAt(0) === '{') {
+        try {
+          var j = JSON.parse(trimmed);
+          if (typeof j.t === 'number' && Array.isArray(j.c)) {
+            var txt = j.c.map(function (x) { return x.tx || ''; }).join('').trim();
+            if (txt && !/^(作词|作曲|编曲|混音|母带|制作人)[:：]/.test(txt)) {
+              json.push({ t: j.t / 1000, text: txt });
+            }
+          }
+        } catch (e) {}
+        continue;
+      }
+
+      STAMP_RE.lastIndex = 0;
+      var stamps = [];
+      var m;
+      while ((m = STAMP_RE.exec(trimmed)) !== null) {
+        var min = parseInt(m[1], 10);
+        var sec = parseInt(m[2], 10);
+        var frac = 0;
+        if (m[3]) {
+          var f = m[3];
+          if (f.length === 3)      frac = parseInt(f, 10) / 1000;
+          else if (f.length === 2) frac = parseInt(f, 10) / 100;
+          else                     frac = parseInt(f, 10) / 10;
+        }
+        stamps.push(min * 60 + sec + frac);
+      }
+      if (!stamps.length) continue;
+
+      STAMP_RE.lastIndex = 0;
+      var content = trimmed.replace(STAMP_RE, '').trim();
+      if (!content) continue;
+
+      for (var i = 0; i < stamps.length; i++) {
+        std.push({ t: stamps[i], text: content });
+      }
+    }
+
+    std.sort(function (a, b) { return a.t - b.t; });
+    if (std.length) return std;
+
+    json.sort(function (a, b) { return a.t - b.t; });
+    return json;
+  }
+
+  /* =========================================================
+     探测播放列表
+     ========================================================= */
+  function probeAudio(i) {
+    return new Promise(function (resolve) {
+      var a = new Audio();
+      a.preload = 'metadata';
+      var done = false;
+      var timer = setTimeout(function () {
+        if (done) return;
+        done = true;
+        resolve(false);
+      }, 5000);
+
+      a.onloadedmetadata = function () {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve(true);
+      };
+      a.onerror = function () {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve(false);
+      };
+      a.src = 'heypixel_' + i + '.mp3';
+    });
+  }
+
+  function detectPlaylist() {
+    var maxN = 20;
+    var ps = [];
+    for (var i = 1; i <= maxN; i++) ps.push(probeAudio(i));
+    return Promise.all(ps).then(function (res) {
+      var list = [];
+      for (var i = 0; i < maxN; i++) {
+        if (res[i]) list.push(i + 1);
+        else break;
+      }
+      if (!list.length) list = [1];
+      return list;
+    });
+  }
+
+  /* =========================================================
+     加载歌词
+     ========================================================= */
+  function loadLyrics(index) {
+    return fetch('heypixel_' + index + '.lrc', { cache: 'no-store' })
+      .then(function (r) {
+        if (!r.ok) throw new Error();
+        return r.text();
+      })
+      .then(function (txt) {
+        var parsed = parseLRC(txt);
+        if (parsed.length) return parsed;
+        throw new Error('empty');
+      })
+      .catch(function () {
+        var fb = FALLBACK_LYRICS[index];
+        if (fb) return parseLRC(fb);
+        return [];
+      });
+  }
+
+  /* =========================================================
+     构建场景
+     ========================================================= */
+  function buildScene() {
+    return Promise.all(playlist.map(function (idx) {
+      return loadLyrics(idx).then(function (lines) {
+        lines.unshift({ t: -1, text: '...', isDots: true });
+        return { index: idx, lines: lines };
+      });
+    })).then(function (data) {
+      songs = data;
+      createElements();
+      layout();
+      world.style.opacity = '1';
+    });
+  }
+
+  function createElements() {
+    world.innerHTML = '';
+    world.style.opacity = '0';
+    allLines = [];
+
+    songs.forEach(function (song, si) {
+      song.lines.forEach(function (line) {
+        var el = document.createElement('div');
+        el.className = 'lyric';
+        el.textContent = line.text;
+        world.appendChild(el);
+
+        var obj = {
+          el: el,
+          text: line.text,
+          t: line.t,
+          songIdx: si,
+          x: 0, y: 0,
+          width: 0, height: 0
+        };
+        line.obj = obj;
+        allLines.push(obj);
+      });
+    });
+  }
+
+  function layout() {
+    if (!allLines.length) {
+      boundMinX = boundMaxX = boundMinY = boundMaxY = 0;
+      fitCenterX = 0; fitCenterY = 0; fitScale = 1;
+      camX = tgtX = 0; camY = tgtY = 0;
+      camScale = tgtScale = 1;
+      applyTransform();
+      return;
+    }
+
+    var maxW = 0, maxH = 0;
+    allLines.forEach(function (o) {
+      o.el.style.left = '0px';
+      o.el.style.top = '0px';
+      o.width = o.el.offsetWidth;
+      o.height = o.el.offsetHeight;
+      if (o.width > maxW) maxW = o.width;
+      if (o.height > maxH) maxH = o.height;
+    });
+
+    var N = allLines.length;
+    var cellW = maxW + 400;
+    var cellH = Math.max(maxH + 600, cellW * 0.55);
+    var cols = Math.max(1, Math.ceil(Math.sqrt(N * cellH / cellW)));
+
+    var cells = [];
+    for (var i = 0; i < N; i++) cells.push(i);
+    for (var i = N - 1; i > 0; i--) {
+      var j = Math.floor(Math.random() * (i + 1));
+      var tmp = cells[i]; cells[i] = cells[j]; cells[j] = tmp;
+    }
+
+    allLines.forEach(function (o, k) {
+      var ci = cells[k];
+      var col = ci % cols;
+      var row = Math.floor(ci / cols);
+      var cx = col * cellW + cellW / 2;
+      var cy = row * cellH + cellH / 2;
+
+      var rangeX = Math.max(0, cellW - o.width - 200);
+      var rangeY = Math.max(0, cellH - o.height - 200);
+      var jx = (Math.random() - 0.5) * rangeX;
+      var jy = (Math.random() - 0.5) * rangeY;
+
+      o.x = cx + jx;
+      o.y = cy + jy;
+
+      o.el.style.left = o.x + 'px';
+      o.el.style.top = o.y + 'px';
+    });
+
+    var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    allLines.forEach(function (o) {
+      minX = Math.min(minX, o.x - o.width / 2);
+      maxX = Math.max(maxX, o.x + o.width / 2);
+      minY = Math.min(minY, o.y - o.height / 2);
+      maxY = Math.max(maxY, o.y + o.height / 2);
+    });
+
+    var pad = 400;
+    boundMinX = minX - pad;
+    boundMaxX = maxX + pad;
+    boundMinY = minY - pad;
+    boundMaxY = maxY + pad;
+
+    computeFit();
+
+    camX = tgtX = fitCenterX;
+    camY = tgtY = fitCenterY;
+    camScale = tgtScale = fitScale;
+
+    applyTransform();
+  }
+
+  function computeFit() {
+    fitCenterX = (boundMinX + boundMaxX) / 2;
+    fitCenterY = (boundMinY + boundMaxY) / 2;
+    var bw = Math.max(1, boundMaxX - boundMinX);
+    var bh = Math.max(1, boundMaxY - boundMinY);
+    fitScale = Math.min(W / bw, H / bh) * 0.95;
+    if (!isFinite(fitScale) || fitScale <= 0) fitScale = 1;
+  }
+
+  /* =========================================================
+     摄像机应用（带摇晃 + NaN 防护）
+     ========================================================= */
+  function applyTransform() {
+    if (!isFinite(camX)) camX = fitCenterX;
+    if (!isFinite(camY)) camY = fitCenterY;
+    if (!isFinite(camScale) || camScale <= 0) camScale = fitScale;
+
+    var t = shakeTime;
+    var sx = Math.sin(t / 210) * 3.6 +
+             Math.sin(t / 97)  * 2.0 +
+             Math.sin(t / 47)  * 0.9;
+    var sy = Math.cos(t / 180) * 3.0 +
+             Math.sin(t / 113) * 1.6 +
+             Math.cos(t / 61)  * 0.8;
+
+    world.style.transform =
+      'translate(' + (W / 2 + sx).toFixed(2) + 'px,' + (H / 2 + sy).toFixed(2) + 'px) ' +
+      'scale(' + camScale.toFixed(5) + ') ' +
+      'translate(' + (-camX).toFixed(2) + 'px,' + (-camY).toFixed(2) + 'px)';
+  }
+
+  /* =========================================================
+     播放控制
+     ========================================================= */
+  function startRandomSong() {
+    if (!playlist.length) return;
+    var pool = [];
+    for (var i = 0; i < playlist.length; i++) pool.push(i);
+    if (currentSongIdx >= 0 && pool.length > 1) {
+      pool = pool.filter(function (i) { return i !== currentSongIdx; });
+    }
+    var next = pool[Math.floor(Math.random() * pool.length)];
+    playSong(next);
+  }
+
+  function playSong(idx) {
+    var song = songs[idx];
+    if (!song) return;
+
+    currentSongIdx = idx;
+    currentLines = song.lines.slice().sort(function (a, b) { return a.t - b.t; });
+    setActiveLine(null);
+    ended = false;
+
+    audio.pause();
+    audio.src = 'heypixel_' + song.index + '.mp3';
+    audio.currentTime = 0;
+    audio.load();
+
+    var p = audio.play();
+    if (p && typeof p.catch === 'function') {
+      p.catch(function (e) {
+        console.error('播放失败', e);
+        overlay.classList.remove('hidden');
+        playBtn.textContent = 'Continue';
+      });
+    }
+  }
+
+  function setActiveLine(obj) {
+    if (activeLine === obj) return;
+    if (activeLine) activeLine.el.classList.remove('active');
+    activeLine = obj;
+    if (activeLine) activeLine.el.classList.add('active');
+  }
+
+  /* =========================================================
+     每帧计算目标
+     ========================================================= */
+  function updateCameraTarget() {
+    if (currentSongIdx < 0 || !currentLines.length || ended) {
+      tgtX = fitCenterX;
+      tgtY = fitCenterY;
+      tgtScale = fitScale;
+      return;
+    }
+
+    var t = audio.currentTime;
+    var idx = 0;
+    for (var i = 0; i < currentLines.length; i++) {
+      if (currentLines[i].t <= t + 0.05) idx = i;
+      else break;
+    }
+
+    var line = currentLines[idx];
+    var obj = line && line.obj;
+    if (!obj) {
+      tgtX = fitCenterX;
+      tgtY = fitCenterY;
+      tgtScale = fitScale;
+      return;
+    }
+
+    setActiveLine(obj);
+
+    tgtX = obj.x;
+    tgtY = obj.y;
+    tgtScale = focusScale(obj);
+  }
+
+  function focusScale(obj) {
+    var w = Math.max(obj.width || 60, 60);
+
+    /* 原来的聚焦缩放 */
+    var s = (W * 0.8) / w;
+    if (s > 3.0) s = 3.0;
+    if (s < 0.6) s = 0.6;
+
+    /* 改为现在的 65% */
+    return s * 0.65;
+  }
+
+  function updateFlicker(now) {
+    if (now - lastFl > 80 + Math.random() * 320) {
+      lastFl = now;
+      flTgt = 0.02 + Math.random() * 0.07;
+      if (Math.random() < 0.1) flTgt += 0.05;
+    }
+    flCur += (flTgt - flCur) * 0.09;
+    flickerEl.style.opacity = flCur.toFixed(3);
+  }
+
+  var lastFrame = 0;
+
+  function loop(now) {
+    requestAnimationFrame(loop);
+
+    var dt = Math.min(0.05, Math.max(0.001, (now - lastFrame) / 1000));
+    lastFrame = now;
+    shakeTime = now;
+
+    updateCameraTarget();
+
+    /* 摄像机运动速度提升到原来的 280% */
+    var baseSpeed = ended ? 1.1 : 2.2;
+    var speed = baseSpeed * 2.8;
+    var k = 1 - Math.exp(-dt * speed);
+
+    camX += (tgtX - camX) * k;
+    camY += (tgtY - camY) * k;
+    camScale += (tgtScale - camScale) * k;
+
+    applyTransform();
+    updateFlicker(now);
+  }
+
+  /* =========================================================
+     事件
+     ========================================================= */
+  audio.addEventListener('ended', function () {
+    ended = true;
+    tgtX = fitCenterX;
+    tgtY = fitCenterY;
+    tgtScale = fitScale;
+    overlay.classList.remove('hidden');
+    playBtn.textContent = 'Continue';
+  });
+
+  audio.addEventListener('error', function () {
+    console.error('音频错误');
+    ended = true;
+    tgtX = fitCenterX;
+    tgtY = fitCenterY;
+    tgtScale = fitScale;
+    overlay.classList.remove('hidden');
+    playBtn.textContent = 'Continue';
+  });
+
+  /* ========= 初始化 ========= */
+  var isReady = false;
+  var readyResolve;
+  var readyPromise = new Promise(function (r) { readyResolve = r; });
+
+  detectPlaylist().then(function (list) {
+    playlist = list;
+    return buildScene();
+  }).then(function () {
+    isReady = true;
+    readyResolve();
+  }).catch(function (e) {
+    console.error(e);
+    isReady = true;
+    readyResolve();
+  });
+
+  playBtn.addEventListener('click', function () {
+    overlay.classList.add('hidden');
+    if (isReady) {
+      startRandomSong();
+    } else {
+      readyPromise.then(startRandomSong);
+    }
+  });
+
+  window.addEventListener('resize', function () {
+    W = window.innerWidth;
+    H = window.innerHeight;
+    computeFit();
+  });
+
+  requestAnimationFrame(loop);
+
+})();
+</script>
+</body>
+</html>
